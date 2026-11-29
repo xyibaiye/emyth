@@ -95,8 +95,7 @@ object LatentRecallTransformer : InputMessageTransformer {
 
             val content = result.optJSONArray("content")
                 ?.let { arr -> (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("text") } }
-                ?.joinToString("
-")
+                ?.joinToString("\n")
                 ?.trim()
                 ?: return@withContext messages
 
