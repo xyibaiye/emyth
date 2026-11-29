@@ -84,6 +84,7 @@ import dev.emyth.app.data.ai.transformers.Base64ImageToLocalFileTransformer
 import dev.emyth.app.data.ai.transformers.DocumentAsPromptTransformer
 import dev.emyth.app.data.ai.transformers.OcrTransformer
 import dev.emyth.app.data.ai.transformers.PlaceholderTransformer
+import dev.emyth.app.data.ai.transformers.LatentRecallTransformer
 import dev.emyth.app.data.ai.transformers.PromptInjectionTransformer
 import dev.emyth.app.data.ai.transformers.RegexOutputTransformer
 import dev.emyth.app.data.ai.transformers.TemplateTransformer
@@ -141,6 +142,7 @@ private val inputTransformers by lazy {
         DocumentAsPromptTransformer,
         OcrTransformer,
         VoiceMessageTransformer,
+        LatentRecallTransformer,
     )
 }
 
