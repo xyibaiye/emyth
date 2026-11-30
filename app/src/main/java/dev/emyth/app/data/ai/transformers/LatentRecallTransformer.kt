@@ -20,7 +20,7 @@ object LatentRecallTransformer : InputMessageTransformer {
 
     private const val TAG = "LatentRecallTransformer"
     private const val LATENT_URL = "http://127.0.0.1:8766/mcp"
-    private const val HOOK_TOKEN = "latent-hook-2026"
+    private const val HOOK_TOKEN = "qingqing2026"
     private const val WIRE_VERSION = "passive-recall-w4-v1"
     private const val TIMEOUT_MS = 2500
 
