@@ -1,4 +1,5 @@
 package dev.emyth.app.data.ai.transformers
+
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -65,8 +66,7 @@ object LatentRecallTransformer : InputMessageTransformer {
             val contentArr = result.optJSONArray("content") ?: return@withContext messages
             val content = (0 until contentArr.length())
                 .mapNotNull { contentArr.optJSONObject(it)?.optString("text") }
-                .joinToString("
-")
+                .joinToString("\n")
                 .trim()
             if (content.isEmpty()) return@withContext messages
 
