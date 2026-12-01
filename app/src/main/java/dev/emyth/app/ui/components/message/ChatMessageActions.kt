@@ -47,6 +47,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Eraser
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Edit01
@@ -244,6 +245,7 @@ fun ChatMessageActionsSheet(
     onWebViewPreview: () -> Unit,
     onClearThinking: (() -> Unit)? = null,
     onClearToolRecords: (() -> Unit)? = null,
+    onRecall: () -> Unit = {},
     onDismissRequest: () -> Unit
 ) {
     ModalBottomSheet(
@@ -480,6 +482,35 @@ fun ChatMessageActionsSheet(
                         )
                         Text(
                             text = "删除工具记录",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    }
+                }
+            }
+
+            // 撤回（仅自己的消息，且未撤回）
+            if (message.role == MessageRole.USER && !message.orbisRecalled) {
+                Card(
+                    onClick = {
+                        onDismissRequest()
+                        onRecall()
+                    },
+                    shape = MaterialTheme.shapes.medium,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier
+                            .padding(16.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Eraser,
+                            contentDescription = null,
+                            modifier = Modifier.padding(4.dp)
+                        )
+                        Text(
+                            text = "撤回",
                             style = MaterialTheme.typography.titleMedium,
                         )
                     }
