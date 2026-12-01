@@ -146,6 +146,7 @@ private val inputTransformers by lazy {
         VoiceMessageTransformer,
         HumanThoughtTransformer,
         RecallTransformer,
+        LatentRecallTransformer,
     )
 }
 
