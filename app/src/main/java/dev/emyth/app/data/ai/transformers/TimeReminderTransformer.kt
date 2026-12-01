@@ -3,9 +3,7 @@
  * 衍生自 RikkaHub (https://github.com/rikkahub/rikkahub)，原作者 RE
  * 本项目基于 GNU AGPL v3 开源，详见根目录 LICENSE 文件
  */
-
 package dev.emyth.app.data.ai.transformers
-
 import kotlin.time.Instant
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
@@ -16,13 +14,12 @@ import java.time.ZoneId
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.time.toJavaInstant
-
 private const val TIME_GAP_THRESHOLD_SECONDS = 3600L // 1 小时
-
 /**
  * 时间提醒注入转换器
  *
  * 在时间间隔较大的消息之前自动注入 <time_reminder>，帮助 AI 了解对话的时间间隔
+ * 最后一条用户消息前总是注入当前时间
  */
 object TimeReminderTransformer : InputMessageTransformer {
     override suspend fun transform(
@@ -33,10 +30,10 @@ object TimeReminderTransformer : InputMessageTransformer {
         return applyTimeReminder(messages)
     }
 }
-
 internal fun applyTimeReminder(messages: List<UIMessage>): List<UIMessage> {
     val result = mutableListOf<UIMessage>()
     val tz = TimeZone.currentSystemDefault()
+    val lastUserIndex = messages.indexOfLast { it.role == MessageRole.USER }
 
     var firstUserFound = false
     for (i in messages.indices) {
@@ -50,18 +47,15 @@ internal fun applyTimeReminder(messages: List<UIMessage>): List<UIMessage> {
                 val previous = messages[i - 1]
                 val prevInstant = previous.createdAt.toInstant(tz)
                 val gapSeconds = (currInstant - prevInstant).inWholeSeconds
-
-                if (gapSeconds > TIME_GAP_THRESHOLD_SECONDS) {
+                if (i == lastUserIndex || gapSeconds > TIME_GAP_THRESHOLD_SECONDS) {
                     result.add(buildTimeReminderMessage(gapSeconds, currInstant))
                 }
             }
         }
         result.add(current)
     }
-
     return result
 }
-
 private fun buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMessage {
     val javaInstant = instant.toJavaInstant()
     val dayOfWeek = javaInstant.atZone(ZoneId.systemDefault()).dayOfWeek
@@ -75,7 +69,6 @@ private fun buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMes
     }
     return UIMessage.user(content)
 }
-
 private fun formatGap(seconds: Long): String {
     return when {
         seconds < 3600 -> "${seconds / 60} min"
