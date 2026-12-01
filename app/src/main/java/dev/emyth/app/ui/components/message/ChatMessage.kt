@@ -115,8 +115,10 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyUIMessage
+import me.rerere.ai.ui.recallPresentation
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
+import me.rerere.hugeicons.stroke.Idea01
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.PlayCircle
 import me.rerere.hugeicons.stroke.PauseCircle
@@ -251,6 +253,7 @@ fun ChatMessage(
     onEdit: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
+    onRecall: () -> Unit = {},
     onUpdate: (MessageNode) -> Unit,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
@@ -262,7 +265,7 @@ fun ChatMessage(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onQuote: (String) -> Unit = {},
 ) {
-    val message = node.messages[node.selectIndex]
+    val message = node.messages[node.selectIndex].recallPresentation()
     val settings = LocalDisplaySettings.current
     val textStyle = LocalTextStyle.current.copy(
         fontSize = LocalTextStyle.current.fontSize * settings.fontSizeRatio,
@@ -371,6 +374,7 @@ fun ChatMessage(
             message = message,
             onEdit = onEdit,
             onDelete = onDelete,
+            onRecall = onRecall,
             onShare = onShare,
             onFork = onFork,
             model = model,
@@ -470,13 +474,32 @@ private fun MessagePartsBlock(
         when (block) {
             is MessagePartBlock.ThinkingBlock -> {
                 if (block.steps.isNotEmpty()) {
-                    val isReasoningOnlyBlock = block.steps.fastAll { it is ThinkingStep.ReasoningStep }
+                    val isReasoningOnlyBlock = block.steps.fastAll { it is ThinkingStep.ReasoningStep || it is ThinkingStep.HumanThoughtStep }
                     ChainOfThought(
                         modifier = Modifier.animateContentSize(),
                         steps = block.steps,
                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
                     ) { step ->
                         when (step) {
+                            is ThinkingStep.HumanThoughtStep -> {
+                                val thinkingStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = MaterialTheme.typography.bodySmall.fontSize * displaySettings.thinkingFontSizeRatio,
+                                    lineHeight = MaterialTheme.typography.bodySmall.lineHeight * displaySettings.thinkingFontSizeRatio,
+                                )
+                                ChainOfThoughtStep(
+                                    icon = {
+                                        Icon(HugeIcons.Idea01, null, Modifier.size(16.dp))
+                                    },
+                                    label = {
+                                        Text("思考链", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.secondary)
+                                    },
+                                    collapsedAdaptiveWidth = isReasoningOnlyBlock,
+                                    content = {
+                                        Text(step.text, style = thinkingStyle)
+                                    },
+                                )
+                            }
+
                             is ThinkingStep.ReasoningStep -> {
                                 key(step.reasoning.createdAt) {
                                     ChatMessageReasoningStep(
