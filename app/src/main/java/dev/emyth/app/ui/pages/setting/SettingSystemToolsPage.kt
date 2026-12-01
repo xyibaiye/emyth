@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
@@ -26,6 +28,8 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
+import me.rerere.hugeicons.stroke.Notification02
+import dev.emyth.app.data.service.IslandService
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
@@ -123,6 +127,21 @@ fun SettingSystemToolsPage(vm: SettingVM = koinViewModel()) {
         vm.updateSettings(settings.copy(systemToolsSetting = setting))
     }
 
+    var islandColor by remember { mutableStateOf(dev.emyth.app.data.service.IslandPrefs.getColor(context)) }
+    var showIslandColorPicker by remember { mutableStateOf(false) }
+    if (showIslandColorPicker) {
+        ColorPickerDialog(
+            initialColor = islandColor.toLong(),
+            defaultColor = MaterialTheme.colorScheme.surfaceVariant,
+            onConfirm = { color ->
+                val c = color?.toInt() ?: 0xFF000000.toInt()
+                dev.emyth.app.data.service.IslandPrefs.setColor(context, c)
+                islandColor = c
+                showIslandColorPicker = false
+            },
+            onDismiss = { showIslandColorPicker = false }
+        )
+    }
     var showLockColorPicker by remember { mutableStateOf(false) }
     if (showLockColorPicker) {
         ColorPickerDialog(
@@ -594,6 +613,40 @@ fun SettingSystemToolsPage(vm: SettingVM = koinViewModel()) {
                                     )
                                 }
                             }
+                        )
+                    }
+                )
+                item(
+                    leadingContent = { Icon(imageVector = HugeIcons.Notification02, contentDescription = null) },
+                    headlineContent = { Text("灵动岛") },
+                    supportingContent = {
+                        Text("开启后屏幕顶部常驻药丸，AI 回复时展开显示消息，点击切回 Emyth，切 App 时有概率把你拉回来。需要悬浮窗权限和常驻通知。")
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = settings.islandEnabled,
+                            onCheckedChange = { enabled ->
+                                vm.updateSettings(settings.copy(islandEnabled = enabled))
+                                dev.emyth.app.data.service.IslandPrefs.setEnabled(context, enabled)
+                                if (enabled) {
+                                    IslandService.start(context)
+                                } else {
+                                    IslandService.stop(context)
+                                }
+                            }
+                        )
+                    }
+                )
+                item(
+                    headlineContent = { Text("灵动岛颜色") },
+                    supportingContent = { Text("点击右侧色块更改药丸颜色") },
+                    trailingContent = {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(islandColor))
+                                .clickable { showIslandColorPicker = true }
                         )
                     }
                 )
