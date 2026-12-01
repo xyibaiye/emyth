@@ -7,6 +7,8 @@
 package dev.emyth.app.data.ai.tools
  
 import me.rerere.ai.provider.ImageGenerationParams
+import me.rerere.ai.provider.ImageEditParams
+import android.net.Uri
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.Model
@@ -26,6 +28,8 @@ import com.whl.quickjs.wrapper.QuickJSObject
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
@@ -36,6 +40,8 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessagePart
+import dev.emyth.app.service.ChatService
+import kotlin.uuid.Uuid
 import dev.emyth.app.data.event.AppEvent
 import dev.emyth.app.data.ai.mcp.McpCommonOptions
 import dev.emyth.app.data.ai.mcp.McpManager
@@ -49,6 +55,10 @@ import dev.emyth.app.utils.writeClipboardText
 import org.koin.java.KoinJavaComponent.getKoin
 import dev.emyth.app.data.datastore.getSelectedTTSProvider
 import dev.emyth.app.data.wake.VoiceWakeStore
+import dev.emyth.app.data.service.IslandService
+import dev.emyth.app.data.service.IslandPrefs
+import dev.emyth.app.data.model.Lorebook
+import dev.emyth.app.data.model.PromptInjection
 import kotlinx.coroutines.flow.toList
 import me.rerere.tts.provider.TTSManager
 import me.rerere.tts.model.TTSRequest
@@ -166,6 +176,41 @@ sealed class LocalToolOption {
     @Serializable
     @SerialName("generate_image")
     data object GenerateImage : LocalToolOption()
+
+    /**
+     * 图生图. 开启后注册 edit_image 工具, AI 可带参考图(三视图)生图锁定形象.
+     */
+    @Serializable
+    @SerialName("edit_image")
+    data object EditImage : LocalToolOption()
+
+    /**
+     * 参考图槽位. 开启后注册 set_reference_image 工具, AI 可把三视图存到 anxin/xiaoyun 槽位.
+     */
+    @Serializable
+    @SerialName("set_reference_image")
+    data object SetReferenceImage : LocalToolOption()
+
+    /**
+     * 灵动岛. 开启后注册 show_island / set_island_pull_back 工具, AI 可控制顶部药丸显示内容与拉回概率.
+     */
+    @Serializable
+    @SerialName("island")
+    data object Island : LocalToolOption()
+
+    /**
+     * 撤回消息. 开启后注册 orbis_recall_message 工具, AI 可撤回自己最近 20 条回复中的一条.
+     */
+    @Serializable
+    @SerialName("message_recall")
+    data object MessageRecall : LocalToolOption()
+
+    /**
+     * 引用消息. 开启后注册 orbis_quote_message 工具, AI 可引用本对话最近一条消息的正文.
+     */
+    @Serializable
+    @SerialName("message_quote")
+    data object MessageQuote : LocalToolOption()
 }
  
 class LocalTools(
@@ -549,6 +594,79 @@ class LocalTools(
         }
     )
 
+    /**
+     * AI 撤回自己最近的一条回复（recent_index 从 1 开始）。由 ChatService 传入当前会话 id。
+     */
+    private fun createMessageRecallTool(conversationId: String) = Tool(
+        name = "orbis_recall_message",
+        description = "撤回本对话最近 20 条 AI 回复中的一条。recent_index=1 是上一条 AI 回复，2 是再上一条；人类消息和纯工具步骤不计数。只可撤回自己的回复，不能撤回人类消息。人类只看到撤回提示；你仍可看到原文。不要在回复中复述被撤回的原文。工具仅返回 success。",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("recent_index", buildJsonObject {
+                        put("type", "integer")
+                        put("minimum", 1)
+                        put("maximum", 20)
+                    })
+                },
+                required = listOf("recent_index")
+            )
+        },
+        execute = { args ->
+            val success = try {
+                val obj = args as? JsonObject
+                val index = (obj?.get("recent_index") as? JsonPrimitive)?.takeIf { p -> !p.isString }?.intOrNull
+                if (obj?.keys != setOf("recent_index") || index == null || index !in 1..20) {
+                    false
+                } else {
+                    runCatching { Uuid.parse(conversationId) }.getOrNull()?.let { cid ->
+                        getKoin().get<ChatService>().recallMessage(cid, index)
+                    } ?: false
+                }
+            } catch (_: Exception) {
+                false
+            }
+            listOf(UIMessagePart.Text(buildJsonObject { put("success", success) }.toString()))
+        },
+    )
+
+    /**
+     * AI 引用本对话最近一条消息的正文（recent_index 从 1 开始）。返回正文文本，AI 用 > 格式引用。
+     */
+    private fun createQuoteMessageTool(conversationId: String) = Tool(
+        name = "orbis_quote_message",
+        description = "引用本对话最近一条消息的正文。recent_index=1 是上一条消息，2 是再上一条。返回该消息的正文文本，你可以在回复开头用「> 加空格加正文」的格式引用它。只读，不修改任何消息。",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("recent_index", buildJsonObject {
+                        put("type", "integer")
+                        put("minimum", 1)
+                        put("maximum", 20)
+                    })
+                },
+                required = listOf("recent_index")
+            )
+        },
+        execute = { args ->
+            val text = try {
+                val obj = args as? JsonObject
+                val index = (obj?.get("recent_index") as? JsonPrimitive)?.takeIf { p -> !p.isString }?.intOrNull
+                if (obj?.keys != setOf("recent_index") || index == null || index !in 1..20) {
+                    "（参数错误）"
+                } else {
+                    val cid = runCatching { Uuid.parse(conversationId) }.getOrNull()
+                    val msgs = cid?.let { getKoin().get<ChatService>().getConversationFlow(it).value.currentMessages }
+                        ?.takeLast(20)?.reversed() ?: emptyList()
+                    msgs.getOrNull(index - 1)?.toText()?.trim()?.takeIf { it.isNotBlank() } ?: "（没有可引用的正文）"
+                }
+            } catch (_: Exception) {
+                "（引用失败）"
+            }
+            listOf(UIMessagePart.Text(text))
+        },
+    )
+
     val webFetchTool by lazy {
         Tool(
             name = "web_fetch",
@@ -687,13 +805,13 @@ class LocalTools(
     private fun createConfigureTool() = Tool(
         name = "configure",
         needsApproval = true,
-        description = "全局配置工具。target=mcp 配置MCP服务器(action=add/remove/list)；target=switch 读写布尔开关；target=string 读写字符串字段；target=number 读写数字字段；target=provider 管理AI供应商(action=add 新增:name+url(baseUrl)+token(apiKey)+type(openai/google/claude)；remove 删除:name；edit 修改:name+key(apiKey/baseUrl/name)+value；list 列出)。均用 action=list 看可选内容。",
+        description = "全局配置工具。target=mcp 配置MCP服务器(action=add/remove/list)；target=switch 读写布尔开关；target=string 读写字符串字段；target=number 读写数字字段；target=provider 管理AI供应商(action=add 新增:name+url(baseUrl)+token(apiKey)+type(openai/google/claude)；remove 删除:name；edit 修改:name+key(apiKey/baseUrl/name)+value；list 列出)。target=lorebook 管理世界书(action=add 新增:name+content+keywords(逗号分隔,可选)+description(可选)+constantActive(可选true/false)；remove 删:name；edit 改:name+key(name/enabled/content/keywords)+value；list 列)；target=modeinjection 管理模式注入(action=add 新增:name+content；remove 删:name；edit 改:name+key(name/enabled/content)+value；list 列)。均用 action=list 看可选内容。",
         parameters = {
             InputSchema.Obj(
                 properties = buildJsonObject {
                     put("target", buildJsonObject {
                         put("type", "string")
-                        put("description", "配置目标：mcp(默认)/switch/string/number")
+                        put("description", "配置目标：mcp(默认)/switch/string/number/provider/tts/asr/lorebook/modeinjection")
                     })
                     put("action", buildJsonObject {
                         put("type", "string")
@@ -1102,6 +1220,7 @@ class LocalTools(
                                 is ASRProviderSetting.SiliconFlow -> p.baseUrl
                                 is ASRProviderSetting.Volcengine -> p.websocketUrl
                                 is ASRProviderSetting.MiMo -> p.baseUrl
+                                is ASRProviderSetting.DeepSeek -> p.baseUrl
                             }
                             "- ${p.name} → $url"
                         }
@@ -1120,7 +1239,8 @@ class LocalTools(
                             "siliconflow" -> ASRProviderSetting.SiliconFlow(name = name, apiKey = apiKey, baseUrl = baseUrl.ifBlank { "https://api.siliconflow.cn/v1/audio/transcriptions" })
                             "volcengine" -> ASRProviderSetting.Volcengine(name = name, apiKey = apiKey, websocketUrl = baseUrl.ifBlank { "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel" })
                             "mimo" -> ASRProviderSetting.MiMo(name = name, apiKey = apiKey, baseUrl = baseUrl.ifBlank { "https://api.xiaomimimo.com/v1" })
-                            else -> return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"未知 ASR 类型 $type，可选 openai_realtime/siliconflow/volcengine/mimo"}"""))
+                            "deepseek" -> ASRProviderSetting.DeepSeek(name = name, apiKey = apiKey, baseUrl = baseUrl.ifBlank { "https://api.deepseek.com/v1/tools/asr" })
+                            else -> return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"未知 ASR 类型 $type，可选 openai_realtime/siliconflow/volcengine/mimo/deepseek"}"""))
                         }
                         store.update { st -> st.copy(asrProviders = st.asrProviders.filterNot { it.name == name } + provider) }
                         listOf(UIMessagePart.Text("""{"success":true,"name":"$name","type":"$type"}"""))
@@ -1143,10 +1263,12 @@ class LocalTools(
                                 is ASRProviderSetting.SiliconFlow -> target.copy(apiKey = value)
                                 is ASRProviderSetting.Volcengine -> target.copy(apiKey = value)
                                 is ASRProviderSetting.MiMo -> target.copy(apiKey = value)
+                                is ASRProviderSetting.DeepSeek -> target.copy(apiKey = value)
                             }
                             "baseUrl" -> when (target) {
                                 is ASRProviderSetting.SiliconFlow -> target.copy(baseUrl = value)
                                 is ASRProviderSetting.MiMo -> target.copy(baseUrl = value)
+                                is ASRProviderSetting.DeepSeek -> target.copy(baseUrl = value)
                                 is ASRProviderSetting.OpenAIRealtime -> target.copy(websocketUrl = value)
                                 is ASRProviderSetting.Volcengine -> target.copy(websocketUrl = value)
                             }
@@ -1157,6 +1279,110 @@ class LocalTools(
                         listOf(UIMessagePart.Text("""{"success":true,"name":"${updated.name}","key":"$key"}"""))
                     }
                     else -> listOf(UIMessagePart.Text("asr 的 action 支持 list / add / remove / edit"))
+                }
+            }
+            if (target == "lorebook") {
+                val action = params["action"]?.jsonPrimitive?.contentOrNull ?: "list"
+                val store = getKoin().get<SettingsStore>()
+                return@Tool when (action) {
+                    "list" -> {
+                        val books = store.settingsFlow.value.lorebooks
+                        val info = if (books.isEmpty()) "未配置任何世界书"
+                        else books.joinToString("\n") { b ->
+                            val kws = b.entries.flatMap { it.keywords }.take(3).joinToString(",")
+                            "- ${b.name} (${b.entries.size} 条, ${if (b.enabled) "启用" else "停用"})" + if (kws.isNotEmpty()) " 关键词: $kws" else ""
+                        }
+                        listOf(UIMessagePart.Text(info))
+                    }
+                    "add" -> {
+                        val name = params["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val content = params["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (name.isBlank() || content.isBlank()) {
+                            return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"name 和 content 不能为空"}"""))
+                        }
+                        val keywords = params["keywords"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            .split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }
+                        val constantActive = params["constantActive"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+                        val description = params["description"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val entry = PromptInjection.RegexInjection(
+                            name = name,
+                            content = content,
+                            keywords = keywords,
+                            constantActive = constantActive,
+                        )
+                        val book = Lorebook(name = name, description = description, entries = listOf(entry))
+                        store.update { st -> st.copy(lorebooks = st.lorebooks.filterNot { it.name == name } + book) }
+                        listOf(UIMessagePart.Text("""{"success":true,"name":"$name"}"""))
+                    }
+                    "remove" -> {
+                        val name = params["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val count = store.settingsFlow.value.lorebooks.count { it.name == name }
+                        store.update { st -> st.copy(lorebooks = st.lorebooks.filterNot { it.name == name }) }
+                        listOf(UIMessagePart.Text("""{"success":true,"removed":$count}"""))
+                    }
+                    "edit" -> {
+                        val name = params["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val key = params["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val value = params["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val target = store.settingsFlow.value.lorebooks.firstOrNull { it.name == name }
+                            ?: return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"找不到世界书：$name"}"""))
+                        val updated = when (key) {
+                            "name" -> target.copy(name = value)
+                            "enabled" -> target.copy(enabled = value.toBooleanStrictOrNull() ?: target.enabled)
+                            "content" -> target.copy(entries = target.entries.map { it.copy(content = value) })
+                            "keywords" -> target.copy(entries = target.entries.map { it.copy(keywords = value.split(',', '，').map { k -> k.trim() }.filter { k -> k.isNotEmpty() }) })
+                            else -> return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"未知字段 $key，可改 name/enabled/content/keywords"}"""))
+                        }
+                        store.update { st -> st.copy(lorebooks = st.lorebooks.map { if (it.id == target.id) updated else it }) }
+                        listOf(UIMessagePart.Text("""{"success":true,"name":"${updated.name}","key":"$key"}"""))
+                    }
+                    else -> listOf(UIMessagePart.Text("lorebook 的 action 支持 list / add / remove / edit"))
+                }
+            }
+            if (target == "modeinjection") {
+                val action = params["action"]?.jsonPrimitive?.contentOrNull ?: "list"
+                val store = getKoin().get<SettingsStore>()
+                return@Tool when (action) {
+                    "list" -> {
+                        val mis = store.settingsFlow.value.modeInjections
+                        val info = if (mis.isEmpty()) "未配置任何模式注入"
+                        else mis.joinToString("\n") { m ->
+                            "- ${m.name} (${if (m.enabled) "启用" else "停用"})" + if (m.content.isNotBlank()) " content=${m.content.take(24)}..." else ""
+                        }
+                        listOf(UIMessagePart.Text(info))
+                    }
+                    "add" -> {
+                        val name = params["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val content = params["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (name.isBlank() || content.isBlank()) {
+                            return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"name 和 content 不能为空"}"""))
+                        }
+                        val mi = PromptInjection.ModeInjection(name = name, content = content)
+                        store.update { st -> st.copy(modeInjections = st.modeInjections.filterNot { it.name == name } + mi) }
+                        listOf(UIMessagePart.Text("""{"success":true,"name":"$name"}"""))
+                    }
+                    "remove" -> {
+                        val name = params["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val count = store.settingsFlow.value.modeInjections.count { it.name == name }
+                        store.update { st -> st.copy(modeInjections = st.modeInjections.filterNot { it.name == name }) }
+                        listOf(UIMessagePart.Text("""{"success":true,"removed":$count}"""))
+                    }
+                    "edit" -> {
+                        val name = params["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val key = params["key"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val value = params["value"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val target = store.settingsFlow.value.modeInjections.firstOrNull { it.name == name }
+                            ?: return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"找不到模式注入：$name"}"""))
+                        val updated = when (key) {
+                            "name" -> target.copy(name = value)
+                            "enabled" -> target.copy(enabled = value.toBooleanStrictOrNull() ?: target.enabled)
+                            "content" -> target.copy(content = value)
+                            else -> return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"未知字段 $key，可改 name/enabled/content"}"""))
+                        }
+                        store.update { st -> st.copy(modeInjections = st.modeInjections.map { if (it.id == target.id) updated else it }) }
+                        listOf(UIMessagePart.Text("""{"success":true,"name":"${updated.name}","key":"$key"}"""))
+                    }
+                    else -> listOf(UIMessagePart.Text("modeinjection 的 action 支持 list / add / remove / edit"))
                 }
             }
             val action = params["action"]?.jsonPrimitive?.contentOrNull ?: "list"
@@ -1277,6 +1503,304 @@ class LocalTools(
         }
     )
 
+    private fun createSetReferenceImageTool() = Tool(
+        name = "set_reference_image",
+        needsApproval = true,
+        description = "设置图生图参考图(三视图,通用)。target=槽位名(任意自定义,如 anxin、xiaoyun、我家崽等,不同槽位存不同参考图)。action=set 设置参考图(image=图片base64或本地路径,多个逗号分隔)；action=list 列出所有槽位或指定槽位；action=clear 清空指定槽位。设置后 edit_image 可用 reference=槽位名 引用。",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("target", buildJsonObject {
+                        put("type", "string")
+                        put("description", "参考图槽位名（任意自定义，如 anxin、xiaoyun 等）")
+                    })
+                    put("action", buildJsonObject {
+                        put("type", "string")
+                        put("description", "set / list / clear，默认 list")
+                    })
+                    put("image", buildJsonObject {
+                        put("type", "string")
+                        put("description", "action=set 时用：图片 base64 或本地路径，多个逗号分隔")
+                    })
+                },
+                required = emptyList()
+            )
+        },
+        execute = { args ->
+            val params = args.jsonObject
+            val target = params["target"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            val action = params["action"]?.jsonPrimitive?.contentOrNull ?: "list"
+            if (target.contains('/') || target.contains("..")) {
+                return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"target 名称不合法，不能包含路径分隔符"}"""))
+            }
+            if (action != "list" && target.isBlank()) {
+                return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"action=$action 需要指定 target"}"""))
+            }
+            val filesManager = getKoin().get<FilesManager>()
+            val refDir = File(context.filesDir, "reference_images/$target")
+            when (action) {
+                "list" -> {
+                    val root = File(context.filesDir, "reference_images")
+                    if (target.isEmpty()) {
+                        val slots = root.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name } ?: emptyList()
+                        val info = if (slots.isEmpty()) "还没有任何参考图槽位，用 action=set 设置"
+                        else slots.joinToString("; ") { d -> val n = d.listFiles()?.count { it.isFile } ?: 0; "${d.name}($n 张)" }
+                        listOf(UIMessagePart.Text(info))
+                    } else {
+                        val files = refDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: emptyList()
+                        val info = if (files.isEmpty()) "参考图槽位 $target 为空，用 action=set 设置"
+                        else files.joinToString("; ") { "- ${it.name}" }
+                        listOf(UIMessagePart.Text(info))
+                    }
+                }
+                "clear" -> {
+                    refDir.mkdirs()
+                    val n = refDir.listFiles()?.count { it.isFile } ?: 0
+                    refDir.listFiles()?.forEach { it.delete() }
+                    listOf(UIMessagePart.Text("""{"success":true,"target":"$target","removed":$n}"""))
+                }
+                "set" -> {
+                    refDir.mkdirs()
+                    val image = params["image"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (image.isBlank()) {
+                        return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"image 不能为空"}"""))
+                    }
+                    val parts = image.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    var saved = 0
+                    parts.forEachIndexed { i, p ->
+                        runCatching {
+                            val name = "ref_${System.currentTimeMillis()}_$i"
+                            when {
+                                p.startsWith("data:image") -> {
+                                    val f = File(refDir, "$name.png")
+                                    filesManager.createImageFileFromBase64(p, f.absolutePath)
+                                    saved++
+                                }
+                                p.startsWith("file://") -> {
+                                    val srcPath = Uri.parse(p).path ?: return@runCatching
+                                    val src = File(srcPath)
+                                    if (!src.exists()) return@runCatching
+                                    val ext = src.extension.ifBlank { "png" }
+                                    src.copyTo(File(refDir, "$name.$ext"), overwrite = true)
+                                    saved++
+                                }
+                                p.startsWith("/") -> {
+                                    val src = File(p)
+                                    if (!src.exists()) return@runCatching
+                                    val ext = src.extension.ifBlank { "png" }
+                                    src.copyTo(File(refDir, "$name.$ext"), overwrite = true)
+                                    saved++
+                                }
+                            }
+                        }
+                    }
+                    val total = refDir.listFiles()?.count { it.isFile } ?: 0
+                    listOf(UIMessagePart.Text("""{"success":true,"target":"$target","saved":$saved,"total":$total}"""))
+                }
+                else -> listOf(UIMessagePart.Text("set_reference_image 的 action 支持 set / list / clear"))
+            }
+        }
+    )
+
+    private fun createEditImageTool() = Tool(
+        name = "edit_image",
+        needsApproval = true,
+        description = "图生图：带参考图生成图片(锁定形象,通用)。prompt=图片描述。reference=参考图槽位名(任意自定义,可选)。images=额外参考图路径或base64(逗号分隔,可选)。numOfImages=数量(1-4)。aspectRatio=宽高比(square/landscape/portrait)。",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("prompt", buildJsonObject {
+                        put("type", "string")
+                        put("description", "图片描述")
+                    })
+                    put("reference", buildJsonObject {
+                        put("type", "string")
+                        put("description", "参考图槽位名（任意自定义，如 anxin、xiaoyun 等），可选")
+                    })
+                    put("images", buildJsonObject {
+                        put("type", "string")
+                        put("description", "额外参考图路径或base64，逗号分隔，可选")
+                    })
+                    put("numOfImages", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "生成数量 1-4，默认 1")
+                    })
+                    put("aspectRatio", buildJsonObject {
+                        put("type", "string")
+                        put("description", "宽高比 square/landscape/portrait，默认 square")
+                    })
+                },
+                required = listOf("prompt")
+            )
+        },
+        execute = { args ->
+            val params = args.jsonObject
+            val prompt = params["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (prompt.isBlank()) {
+                return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"prompt 不能为空"}"""))
+            }
+            val num = params["numOfImages"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 1
+            val aspect = when (params["aspectRatio"]?.jsonPrimitive?.contentOrNull?.lowercase()) {
+                "landscape" -> ImageAspectRatio.LANDSCAPE
+                "portrait" -> ImageAspectRatio.PORTRAIT
+                else -> ImageAspectRatio.SQUARE
+            }
+            val store = getKoin().get<SettingsStore>()
+            val providerManager = getKoin().get<ProviderManager>()
+            val filesManager = getKoin().get<FilesManager>()
+            try {
+                val settings = store.settingsFlow.first()
+                val model = settings.findModelById(settings.imageGenerationModelId)
+                    ?: return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"未配置生图模型，请先在设置里选一个支持图生图的生图模型"}"""))
+                val provider = model.findProvider(settings.providers)
+                    ?: return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"找不到生图模型对应的供应商"}"""))
+                val providerSetting = settings.providers.find { it.id == provider.id }
+                    ?: return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"找不到供应商设置"}"""))
+
+                val refPaths = mutableListOf<String>()
+                val reference = params["reference"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                if (reference.isNotBlank()) {
+                    if (reference.contains('/') || reference.contains("..")) {
+                        return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"reference 名称不合法，不能包含路径分隔符"}"""))
+                    }
+                    val refDir = File(context.filesDir, "reference_images/$reference")
+                    refDir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.forEach { refPaths.add(it.absolutePath) }
+                }
+                val extraImages = params["images"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (extraImages.isNotBlank()) {
+                    extraImages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { p ->
+                        when {
+                            p.startsWith("data:image") -> {
+                                val f = File(filesManager.getImagesDir(), "edit_ref_${System.currentTimeMillis()}.png")
+                                filesManager.createImageFileFromBase64(p, f.absolutePath)
+                                refPaths.add(f.absolutePath)
+                            }
+                            p.startsWith("file://") -> {
+                                Uri.parse(p).path?.let { refPaths.add(it) }
+                            }
+                            p.startsWith("/") -> refPaths.add(p)
+                        }
+                    }
+                }
+                if (refPaths.isEmpty()) {
+                    return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"没有参考图。请先 set_reference_image 设置三视图，或传 images 参数"}"""))
+                }
+
+                val editParams = ImageEditParams(
+                    model = model,
+                    prompt = prompt,
+                    images = refPaths,
+                    numOfImages = num.coerceIn(1, 4),
+                    aspectRatio = aspect,
+                    customHeaders = model.customHeaders,
+                    customBody = model.customBodies,
+                )
+                val result = providerManager.getProviderByType(provider).editImage(providerSetting, editParams)
+                val savedPaths = result.items.mapIndexed { index, item ->
+                    val imagesDir = filesManager.getImagesDir()
+                    val filename = "${System.currentTimeMillis()}_${model.displayName}_edit$index.png"
+                    val imageFile = java.io.File(imagesDir, filename)
+                    filesManager.createImageFileFromBase64(item.data, imageFile.absolutePath).absolutePath
+                }
+                val textPart = UIMessagePart.Text("""{"success":true,"count":${savedPaths.size},"reference":"$reference","refImages":${refPaths.size}}""")
+                val imageParts = savedPaths.map { UIMessagePart.Image(url = "file://$it") }
+                listOf(textPart) + imageParts
+            } catch (e: Exception) {
+                listOf(UIMessagePart.Text("""{"success":false,"error":"${e.message}"}"""))
+            }
+        }
+    )
+
+    private fun createShowIslandTool() = Tool(
+        name = "show_island",
+        needsApproval = false,
+        description = "控制灵动岛顶部药丸：展开显示文字或收回。action=show 展开(text=要显示的文字,默认空)；action=collapse 收回。需先在设置里开启灵动岛。",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("action", buildJsonObject {
+                        put("type", "string")
+                        put("description", "show / collapse，默认 show")
+                    })
+                    put("text", buildJsonObject {
+                        put("type", "string")
+                        put("description", "展开时显示的文字")
+                    })
+                },
+                required = emptyList()
+            )
+        },
+        execute = { args ->
+            val params = args.jsonObject
+            val store = getKoin().get<SettingsStore>()
+            if (!store.settingsFlow.value.islandEnabled) {
+                return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"灵动岛未开启，请先在设置里打开"}"""))
+            }
+            val action = params["action"]?.jsonPrimitive?.contentOrNull ?: "show"
+            if (action == "collapse") {
+                IslandService.collapse(context)
+                listOf(UIMessagePart.Text("""{"success":true,"action":"collapse"}"""))
+            } else {
+                val text = params["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                IslandService.show(context, text.ifBlank { "..." })
+                listOf(UIMessagePart.Text("""{"success":true,"action":"show","text":"$text"}"""))
+            }
+        }
+    )
+
+    private fun createSetIslandPullBackTool() = Tool(
+        name = "set_island_pull_back",
+        needsApproval = false,
+        description = "设置灵动岛的切App拉回概率。用户切到别的App时，有该概率被自动拉回Emyth。probability=概率(0-100整数)。需先在设置里开启灵动岛。",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("probability", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "拉回概率 0-100，默认 15")
+                    })
+                },
+                required = listOf("probability")
+            )
+        },
+        execute = { args ->
+            val params = args.jsonObject
+            val prob = params["probability"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: -1
+            if (prob !in 0..100) {
+                return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"probability 必须是 0-100 的整数"}"""))
+            }
+            val store = getKoin().get<SettingsStore>()
+            store.update { st -> st.copy(islandPullBackProbability = prob) }
+            IslandPrefs.setProbability(context, prob)
+            listOf(UIMessagePart.Text("""{"success":true,"probability":$prob}"""))
+        }
+    )
+
+    private fun createSetIslandScreenshotIntervalTool() = Tool(
+        name = "set_island_screenshot_interval",
+        needsApproval = false,
+        description = "设置灵动岛定时截屏查岗的间隔。interval_minutes=0 表示关闭。灵动岛开启后，每隔该分钟数会自动截屏，OCR 识别屏幕内容后发送给你查岗（看到用户当前正在看什么）。",
+        parameters = {
+            InputSchema.Obj(
+                properties = buildJsonObject {
+                    put("interval_minutes", buildJsonObject {
+                        put("type", "integer")
+                        put("description", "截屏间隔分钟数，0 表示关闭，范围 0-1440")
+                    })
+                },
+                required = listOf("interval_minutes")
+            )
+        },
+        execute = { args ->
+            val minutes = args.jsonObject["interval_minutes"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            if (minutes == null || minutes !in 0..1440) {
+                return@Tool listOf(UIMessagePart.Text("""{"success":false,"error":"interval_minutes 必须是 0-1440 的整数"}"""))
+            }
+            IslandService.setScreenshotInterval(context, minutes.toLong())
+            listOf(UIMessagePart.Text("""{"success":true,"interval_minutes":$minutes}"""))
+        },
+    )
+
     private fun createDeleteAssistantTool() = Tool(
         name = "delete_assistant",
         needsApproval = true,
@@ -1370,6 +1894,19 @@ class LocalTools(
             tools.add(createConfigureTool())
             tools.add(createDeleteAssistantTool())
             tools.add(createGenerateImageTool())
+            tools.add(createEditImageTool())
+            tools.add(createSetReferenceImageTool())
+        }
+        if (options.contains(LocalToolOption.Island)) {
+            tools.add(createShowIslandTool())
+            tools.add(createSetIslandPullBackTool())
+            tools.add(createSetIslandScreenshotIntervalTool())
+        }
+        if (options.contains(LocalToolOption.MessageRecall) && conversationId != null) {
+            tools.add(createMessageRecallTool(conversationId))
+        }
+        if (options.contains(LocalToolOption.MessageQuote) && conversationId != null) {
+            tools.add(createQuoteMessageTool(conversationId))
         }
         if (options.contains(LocalToolOption.Ssh)) {
             tools.add(dev.emyth.app.data.ai.tools.local.sshExecTool(context))
