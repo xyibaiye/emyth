@@ -538,17 +538,17 @@ class ChatCompletionsAPI(
                                 put("reasoning_effort", effort)
                             }
                         } else {
-                            if (level != ReasoningLevel.AUTO) {
-                                put("reasoning_effort", if (level.effort == "none") "low" else level.effort)
+                            if (level.isEnabled && level != ReasoningLevel.AUTO) {
+                                put("reasoning_effort", level.effort)
                             }
                         }
                     }
 
                     else -> {
-                        // OpenAI 官方
-                        // 文档中，completions API 只支持 "low", "medium", "high"
-                        if (level != ReasoningLevel.AUTO) {
-                            put("reasoning_effort", if (level.effort == "none") "low" else level.effort)
+                        // 未知 host / OpenAI 官方
+                        // 中转站可能不支持 reasoning_effort，OFF 时不发送，避免误开 thinking
+                        if (level.isEnabled && level != ReasoningLevel.AUTO) {
+                            put("reasoning_effort", level.effort)
                         }
                     }
                 }
